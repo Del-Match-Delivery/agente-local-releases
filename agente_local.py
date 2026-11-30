@@ -1975,6 +1975,22 @@ def _linhas_bloco_edicao(content, w):
 TIPOS_CUPOM_CLIENTE = {"order", "receipt", "fiscal", "danfce", "pickup", "delivery", "pre_closing_simple", "pre_closing_full"}
 TIPOS_CUPOM_FISCAL  = {"fiscal", "danfce"}
 
+def _reimpressao_e_cupom_fiscal(job_info):
+    """v5.88: a linha do historico ('Reimprimir selecionado') e um cupom fiscal?
+    So entao a reimpressao pede o DANFE ao servidor (include_fiscal no agent-get-order).
+    Comanda e cupom comum reimprimem como sairam. Linha sem job_type (gravada por versao
+    anterior) conta como NAO fiscal."""
+    if not isinstance(job_info, dict):
+        return False
+    return str(job_info.get("job_type", "") or "").strip().lower() in TIPOS_CUPOM_FISCAL
+
+def _corpo_busca_reimpressao(job_info):
+    """Corpo da busca do pedido (agent-get-order, por order_id) na reimpressao pelo historico."""
+    corpo = {"order_id": (job_info or {}).get("order_id", "") or ""}
+    if _reimpressao_e_cupom_fiscal(job_info):
+        corpo["include_fiscal"] = True
+    return corpo
+
 # Ajuste SINIEF 32/24, em vigor desde 01/02/2025: todo impresso entregue ao consumidor que
 # NAO seja documento fiscal precisa dizer isso. Sem esse aviso o cliente leva um papel com
 # itens e total achando que recebeu nota.
@@ -2558,8 +2574,18 @@ def _fmt(content, jt, pt, imp=None):
     # justamente para nao se misturar com o cupom operacional, e tudo vem do XML autorizado.
     # Basta o bloco fiscal chegar: um job com content.fiscal E cupom fiscal, qualquer que seja
     # o 'type' que o servidor carimbou.
+    # v5.88: EXCETO comanda de setor (cozinha/bar). Comanda NUNCA vira DANFE: na Pastelaria da
+    # Amada (30/11/2026) a comanda de cozinha do pedido do caixa chegava sem itens, o agente
+    # completava buscando o pedido no agent-get-order, a resposta trazia o bloco fiscal (NFC-e
+    # ja autorizada) e a impressora da COZINHA soltava o cupom fiscal no lugar da comanda.
     _fiscal = content.get("fiscal")
-    if isinstance(_fiscal, dict) and _fiscal:
+    _e_comanda_setor = (str(pt or "").strip().lower() in _TIPOS_KITCHEN
+                        or str(jt or "").strip().lower() in _TIPOS_KITCHEN
+                        or tipo in _TIPOS_KITCHEN)
+    if isinstance(_fiscal, dict) and _fiscal and _e_comanda_setor:
+        log.warning(f"[FISCAL] Bloco fiscal ignorado em comanda de setor (tipo={pt}/{jt}) — "
+                    "comanda sai como comanda, o DANFE sai so no cupom fiscal do caixa")
+    elif isinstance(_fiscal, dict) and _fiscal:
         return _cupom_fiscal_bytes(content, _fiscal, w)
 
     if tipo in ("order","receipt","fiscal","danfce","pre_closing_simple","pre_closing_full"):
@@ -3028,6 +3054,13 @@ def proc_job(job):
             content=p
             if isinstance(_fiscal_orig, dict):
                 content["fiscal"] = _fiscal_orig
+            elif isinstance(content, dict) and content.get("fiscal") and jt not in TIPOS_CUPOM_FISCAL:
+                # v5.88: o bloco fiscal que vem da BUSCA do pedido nao pertence a este job. Quem
+                # entrega o DANFE e o job fiscal, que ja nasce com o bloco no content. Sem isto
+                # a comanda (ou o cupom comum) virava DANFE quando a NFC-e autorizava antes de o
+                # agente pegar o job: a cozinha ficava sem a comanda e o caixa com um 2o DANFE.
+                content.pop("fiscal", None)
+                log.info(f"[FISCAL] Job {jid} ({pt}/{jt}): bloco fiscal da busca do pedido descartado")
             if _agrup_orig and not _agrupar_por_categoria(content):
                 content["print_item_category"] = True
             if "order_items" in content and "items" not in content:
@@ -3222,6 +3255,9 @@ def proc_job(job):
         "data": hoje,
         "impressora": nome_imp,
         "tipo": pt,
+        # v5.88: a reimpressao pelo historico so pede o bloco fiscal ao servidor quando a
+        # linha e um cupom fiscal (comanda e cupom comum reimprimem como sairam).
+        "job_type": jt,
         "job_id": jid,
         "order_id": _oid_real,
         "content_ref": (content.get("numero","") or content.get("order_number","") or _oid_real[:8]) if content else "",
@@ -3265,7 +3301,7 @@ def poll():
     else: status_poll="Ativo - aguardando"
     _atualizar_icone()
 
-CURRENT_VERSION = "5.87"
+CURRENT_VERSION = "5.88"
 # AGLR-5: o manifesto vem do dominio proprio (espelho do version.json da main na EC2
 # PROJETOS, com os exe servidos de la). O caminho antigo do GitHub fica como RESERVA: ele
 # so funciona pelo redirect que o GitHub mantem desde a transferencia do repositorio para a
@@ -4025,8 +4061,12 @@ def abrir_dashboard():
                 pt_orig = job_info.get("tipo","receipt")
                 log.info(f"[REIMP] Iniciando job_id='{jid}' order_id='{oid_hist}' tipo='{pt_orig}' impressora_hist='{nome_imp_hist}'")
                 resp = None
+                # v5.88: so pede o DANFE quando a linha do historico E um cupom fiscal (ver
+                # _reimpressao_e_cupom_fiscal).
+                _hist_fiscal = _reimpressao_e_cupom_fiscal(job_info)
+                _corpo_busca = _corpo_busca_reimpressao(job_info)
                 if oid_hist and len(oid_hist) >= 36:
-                    r1, s1 = _post(f"{SUPABASE_URL}/functions/v1/agent-get-order", {"order_id": oid_hist}, cfg.get("token",""))
+                    r1, s1 = _post(f"{SUPABASE_URL}/functions/v1/agent-get-order", _corpo_busca, cfg.get("token",""))
                     log.info(f"[REIMP] Busca via order_id: HTTP {s1} | tem_resp={bool(r1)}")
                     if s1 == 200 and r1 and not r1.get("error"): resp = r1
                 if not resp and jid and len(jid) >= 36:
@@ -4036,6 +4076,10 @@ def abrir_dashboard():
                 if not resp:
                     log.error(f"[REIMP] Pedido nao encontrado. order_id='{oid_hist}' job_id='{jid}'")
                     w.after(0, lambda: messagebox.showerror("Erro","Nao foi possivel buscar o pedido.\nVerifique o log para detalhes.",parent=w)); return
+                if not _hist_fiscal and isinstance(resp, dict) and resp.get("fiscal"):
+                    # Servidor antigo (antes do include_fiscal) manda o bloco sempre: descarta.
+                    resp.pop("fiscal", None)
+                    log.info("[REIMP] Bloco fiscal descartado: a linha reimpressa nao e cupom fiscal")
                 log.info(f"[REIMP] Pedido encontrado: order_number={resp.get('order_number','?')} items={len(resp.get('items') or resp.get('order_items') or [])}")
                 if "order_items" in resp and "items" not in resp:
                     raw_items = resp.get("order_items") or []
