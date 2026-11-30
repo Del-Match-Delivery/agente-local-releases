@@ -212,7 +212,65 @@ for x in t58:
     if x.strip(): print("   |" + x)
 print("9) 58 mm: bloco quebrado na palavra, nada passa da largura OK")
 
-# 10) Comparacao com a versao anterior (opcional, AGENTE_ANTERIOR)
+# 10) Cupom de ENTREGA com o MESMO endereco do cadastro: o bloco sai sem a linha "End.:" (o
+#     endereco ja sai no bloco ENTREGA); Nome/CPF/Tel/E-mail ficam. Comparacao normalizada: rua +
+#     numero (+ cidade quando as duas tem), sem acento, sem pontuacao, minusculas.
+#     Formato real do create_public_order: delivery_address montado com "nº" + campos separados.
+ENTREGA_IGUAL = dict(order_type="delivery", type="delivery",
+                     delivery_address="Av. São João, nº 1250, Apto 32, Centro, Araraquara, SP, CEP 14801-000",
+                     delivery_address_line1="AV SAO JOAO", delivery_number="1250",
+                     delivery_complement="Apto 32", delivery_neighborhood="Centro",
+                     delivery_city="Araraquara", delivery_state="SP", delivery_postal_code="14801000")
+def bloco_de(ls):
+    j = next(k for k, l in enumerate(ls) if l.strip() == "CADASTRO DO CLIENTE")
+    fim = next(k for k in range(j + 1, len(ls)) if not ls[k].startswith(("Nome:", "CPF:", "CNPJ:", "Tel:", "E-mail:", "End.:", "  ")))
+    return ls[j + 1:fim]
+CORPO_SEM_END = ["Nome: Maria Fernanda Souza", f"CPF: {CPF_FMT}", "Tel: (16) 99123-4567", "E-mail: maria@email.com"]
+
+for formato in (None, "economico", "compacto"):
+    c = content_banco(customer_cpf=CPF, customer_registration=REG, **ENTREGA_IGUAL)
+    o = linhas(A, c, "delivery", "delivery", formato=formato)
+    assert bloco_de(o) == CORPO_SEM_END, f"entrega {formato}: {bloco_de(o)}"
+    assert LINHA_NOTA not in o
+    assert sum(1 for l in o if "1250" in l) == 1, f"entrega {formato}: endereco tem que sair UMA vez: {o}"
+# so a frase do lado da entrega (sem campos separados) e so a frase do lado do cadastro
+so_frase_entrega = content_banco(customer_registration=REG, order_type="delivery", type="delivery",
+                                 delivery_address="Avenida? Não: Av. São João, nº 1250 - Centro")
+assert A._chave_endereco_entrega(so_frase_entrega)[1] == "1250"
+c = content_banco(customer_registration=REG, order_type="delivery", type="delivery",
+                  delivery_address="Av. Sao Joao, n. 1250 - Centro - Araraquara/SP")
+assert bloco_de(linhas(A, c, "delivery", "delivery")) == CORPO_SEM_END, "frase x partes"
+c = content_banco(customer_registration=dict(REG, endereco_partes=None), **ENTREGA_IGUAL)
+assert bloco_de(linhas(A, c, "delivery", "delivery")) == CORPO_SEM_END, "frase do cadastro x campos da entrega"
+
+# Endereco DIFERENTE: as duas linhas (bloco com "End.:" + bloco ENTREGA)
+for nome, extra in (("numero", dict(delivery_number="1251", delivery_address="Av. São João, nº 1251, Centro")),
+                    ("rua", dict(delivery_address_line1="Rua das Flores", delivery_address="Rua das Flores, nº 1250, Centro")),
+                    ("cidade", dict(delivery_city="Matao", delivery_address="Av. São João, nº 1250, Centro, Matao"))):
+    c = content_banco(customer_cpf=CPF, customer_registration=REG, **dict(ENTREGA_IGUAL, **extra))
+    corpo = bloco_de(linhas(A, c, "delivery", "delivery"))
+    assert corpo[:4] == CORPO_SEM_END and corpo[4].startswith("End.: Av. São João, 1250"), f"diferente ({nome}): {corpo}"
+# Sem rua/numero de um dos lados: na duvida, as duas linhas
+c = content_banco(customer_registration=REG, order_type="delivery", type="delivery", delivery_address="Centro")
+assert any(l.startswith("End.:") for l in bloco_de(linhas(A, c, "delivery", "delivery"))), "duvida = mantem"
+
+# Caixa, retirada e balcao NAO mudam, mesmo com o endereco igual
+for jt, pt in (("order", "receipt"), ("pickup", "pickup")):
+    c = content_banco(customer_cpf=CPF, customer_registration=REG, **dict(ENTREGA_IGUAL, type="order"))
+    assert any(l.startswith("End.:") for l in bloco_de(linhas(A, c, jt, pt))), f"{jt}: tem que manter o End."
+c = content_banco(customer_cpf=CPF, customer_registration=REG, **dict(ENTREGA_IGUAL, order_type="counter", type="order"))
+assert any(l.startswith("End.:") for l in bloco_de(linhas(A, c, "order", "receipt"))), "balcao: mantem o End."
+
+# Papel de ponta a ponta: cupom de entrega com o endereco igual
+te = papel(A, job(content_banco(customer_cpf=CPF, customer_registration=REG, **ENTREGA_IGUAL), pt="receipt", jt="delivery"), CAIXA)
+txe = "\n".join(x.strip() for x in te)
+assert "CADASTRO DO CLIENTE" in txe and "End.:" not in txe and f"CPF: {CPF_FMT}" in txe and "E-mail: maria@email.com" in txe, te
+print("\n--- cupom de ENTREGA com o endereco do cadastro igual ao da entrega, 80 mm ---")
+for x in te:
+    if x.strip(): print("   |" + x)
+print("10) entrega com endereco igual: bloco sem 'End.:'; diferente/duvida: as duas; caixa/retirada/balcao iguais OK")
+
+# 11) Comparacao com a versao anterior (opcional, AGENTE_ANTERIOR)
 if ANT is not None:
     for jt, pt, ot in TIPOS_CLIENTE:
         for extra in ({}, {"customer_cpf": CPF}, {"customer_cpf": CPF, "print_customer_info": False}):
@@ -220,6 +278,14 @@ if ANT is not None:
             assert linhas(A, c, jt, pt) == linhas(ANT, c, jt, pt), f"{jt} {extra}: sem customer_registration tem que sair IDENTICO"
         antes = linhas(ANT, content_banco(order_type=ot, customer_cpf=CPF, customer_registration=REG), jt, pt)
         assert "CADASTRO DO CLIENTE" not in "\n".join(antes) and LINHA_NOTA in antes, f"{jt}: a anterior ignorava o bloco"
+    # entrega com os campos separados do create_public_order, sem customer_registration
+    for formato in (None, "economico", "compacto"):
+        c = content_banco(customer_cpf=CPF, **ENTREGA_IGUAL)
+        assert linhas(A, c, "delivery", "delivery", formato=formato) == linhas(ANT, c, "delivery", "delivery", formato=formato), \
+            f"entrega {formato}: sem customer_registration tem que sair IDENTICO"
+    ce = content_banco(customer_cpf=CPF, **ENTREGA_IGUAL)
+    assert papel(A, job(ce, pt="receipt", jt="delivery"), CAIXA) == papel(ANT, job(ce, pt="receipt", jt="delivery"), CAIXA), \
+        "papel da entrega sem customer_registration identico a versao anterior"
     for jt, pt in TIPOS_PRODUCAO:
         c = content_banco(customer_cpf=CPF, type=jt, customer_registration=REG)
         assert linhas(A, c, jt, pt) == linhas(ANT, c, jt, pt), f"{jt}: cozinha/bar identicos a versao anterior"
@@ -229,6 +295,6 @@ if ANT is not None:
     a0 = papel(ANT, job(content_banco(customer_cpf=CPF, order_type="counter")), CAIXA)
     a1 = papel(A, job(content_banco(customer_cpf=CPF, order_type="counter")), CAIXA)
     assert a0 == a1, "papel sem customer_registration identico a versao anterior"
-    print("10) comparado com a versao anterior: sem customer_registration identico (cliente, cozinha, bar, economico, compacto, papel) OK")
+    print("11) comparado com a versao anterior: sem customer_registration identico (cliente, entrega com campos separados, cozinha, bar, economico, compacto, papel) OK")
 
 print("\nCADASTRO DO CLIENTE NO CUPOM: TUDO OK")
