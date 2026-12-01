@@ -161,6 +161,10 @@ CAIXA58 = [{"nome": "Mini 58", "area": "caixa", "printer_type": "receipt", "tipo
 CAIXA_ASCII = [dict(CAIXA[0], codepage="ascii")]
 
 def papel(mod, job, impressoras, font_size=0):
+    # O cfg volta ao que era no fim: sem isto, as secoes de papel deixam "restaurant_name" e
+    # "impressoras" no modulo sob teste e a comparacao com AGENTE_ANTERIOR (secao 11) acusa
+    # diferenca que e do proprio teste (a linha do nome da loja), nao do codigo.
+    cfg_antes = copy.deepcopy(mod.cfg)
     enviados = []
     def fake(imp, d):
         sufixo = mod._escpos_sufixo() if hasattr(mod, "_escpos_sufixo") else b"\n\n\n\n\n\x1b\x64\x05\x1d\x56\x00"
@@ -171,8 +175,11 @@ def papel(mod, job, impressoras, font_size=0):
     mod.cfg["impressoras"] = impressoras; mod.cfg["font_size"] = font_size
     mod.cfg["restaurant_name"] = "ComprouTai"; mod._print_barcode_servidor = None
     mod.cfg.pop("paper_width_cols", None); mod.cfg.pop("codepage", None); mod.cfg.pop("formato_delivery", None)
-    with contextlib.redirect_stdout(io.StringIO()):
-        mod.proc_job(copy.deepcopy(job))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.proc_job(copy.deepcopy(job))
+    finally:
+        mod.cfg.clear(); mod.cfg.update(cfg_antes)
     assert len(enviados) == 1, f"esperado 1 envio, veio {len(enviados)}"
     imp, payload = enviados[0]
     ls, avisos = SIM.interpretar(payload, int(imp.get("colunas") or 48), "normal")
