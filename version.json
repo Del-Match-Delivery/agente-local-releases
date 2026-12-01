@@ -1,8 +1,8 @@
 {
   "version": "5.77",
-  "url": "https://github.com/Del-Match-Delivery/agente-local-releases/releases/download/v5.88/AgenteLocal.exe",
-  "latest_version": "5.88",
-  "latest_url": "https://github.com/Del-Match-Delivery/agente-local-releases/releases/download/v5.88/AgenteLocal.exe",
-  "notes": "v5.88: COMANDA NUNCA VIRA CUPOM FISCAL. Comanda de cozinha/bar de pedido com NFC-e autorizada saia como DANFE na impressora da cozinha (no lugar da comanda) quando o agente completava a comanda buscando o pedido no servidor. Agora: (1) comanda de setor sempre sai como comanda, mesmo se vier bloco fiscal; (2) o bloco fiscal que vem da busca do pedido so vale para o job de cupom fiscal (o cupom comum tambem nao vira um 2o DANFE); (3) 'Reimprimir selecionado' no historico so pede a nota quando a linha e um cupom fiscal. O DANFE continua saindo normal na impressora do caixa. Inclui tudo da v5.87.",
+  "url": "https://github.com/Del-Match-Delivery/agente-local-releases/releases/download/v5.89/AgenteLocal.exe",
+  "latest_version": "5.89",
+  "latest_url": "https://github.com/Del-Match-Delivery/agente-local-releases/releases/download/v5.89/AgenteLocal.exe",
+  "notes": "v5.89: CADASTRO DO CLIENTE NO CUPOM. Nas lojas com a chave 'Cadastro do cliente' ligada no ComprouTai, o cupom do caixa, da retirada, do balcao e da entrega ganha o bloco CADASTRO DO CLIENTE com nome, CPF/CNPJ, telefone, e-mail e endereco do cadastro (o CPF nao sai duas vezes: com o bloco, a linha 'CPF na nota' some). Comanda de cozinha/bar e DANFE nao mudam; com 'Imprimir dados do cliente' desligado sai so o 'CPF na nota', como antes. Loja sem a chave: cupom identico ao da v5.88. Inclui tudo da v5.88.",
   "_REGRA_DE_PUBLICACAO": "'version' fica CONGELADO em 5.77 para sempre: agentes <=5.77 tem o auto-update QUEBRADO (o bat morre no proprio taskkill) e comparam SO 'version' - se mudar, cada um deles se mata uma vez (loja sem agente) e trava na versao antiga. 'url' PODE (e deve) apontar para o exe mais novo: esses agentes nunca baixam (version igual a deles), mas o InstalarAgente.exe e os bats antigos leem 'url' e assim instalam a versao atual. A cada versao nova atualize latest_version + latest_url + url, NUNCA version. Clientes em <=5.77 migram uma unica vez pelo ATUALIZAR_E_ABRIR_AGENTE.bat. Downgrade automatico so com \"allow_downgrade\": true."
 }
