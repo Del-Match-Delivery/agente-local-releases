@@ -1061,6 +1061,158 @@ def _linha_cpf_na_nota(content):
     doc = _fmt_cpf_cnpj(content.get("customer_cpf") or content.get("cpf_na_nota") or "")
     return f"CPF na nota: {doc}" if doc else ""
 
+# ---------------------------------------------------------------------------
+# Cadastro do cliente no cupom (v5.89, COMP-681)
+# ---------------------------------------------------------------------------
+# Contrato (print_jobs.content, injetado no ComprouTai pelo gatilho enrich_print_content_with_schedule
+# so nas lojas com a chave "Cadastro do cliente" ligada e quando o pedido tem cliente com cadastro):
+#   "customer_registration": {"nome", "cpf" (so digitos, 11 ou 14), "telefone", "email",
+#                             "endereco" (frase pronta), "endereco_partes": {rua, numero,
+#                             complemento, bairro, cidade, uf, cep}}  — qualquer campo pode vir null.
+# Sem a chave customer_registration o cupom sai IDENTICO ao da v5.88.
+
+def _fmt_telefone(tel):
+    """Telefone do cadastro para o cupom: (16) 99123-4567 / (16) 3333-4444. DDI 55 sai; outro
+    formato sai como veio."""
+    d = "".join(ch for ch in str(tel or "") if ch.isdigit())
+    if len(d) in (12, 13) and d.startswith("55"):
+        d = d[2:]
+    if len(d) == 11:
+        return f"({d[:2]}) {d[2:7]}-{d[7:]}"
+    if len(d) == 10:
+        return f"({d[:2]}) {d[2:6]}-{d[6:]}"
+    return str(tel or "").strip()
+
+def _endereco_do_cadastro(reg):
+    """Endereco do cadastro numa frase: o pronto (reg['endereco']) ou montado de endereco_partes."""
+    if not isinstance(reg, dict): return ""
+    pronto = str(reg.get("endereco") or "").strip()
+    if pronto: return pronto
+    p = reg.get("endereco_partes")
+    if not isinstance(p, dict): return ""
+    g = lambda k: str(p.get(k) or "").strip()
+    rua = ", ".join(x for x in (g("rua"), g("numero"), g("complemento")) if x)
+    cidade = f"{g('cidade')}/{g('uf')}" if g("cidade") and g("uf") else (g("cidade") or g("uf"))
+    cep = g("cep")
+    if cep:
+        dcep = "".join(ch for ch in cep if ch.isdigit())
+        cep = f"CEP {dcep[:5]}-{dcep[5:]}" if len(dcep) == 8 else f"CEP {cep}"
+    return " - ".join(x for x in (rua, g("bairro"), cidade, cep) if x)
+
+def _doc_do_cadastro(content):
+    """Digitos do CPF/CNPJ do bloco de cadastro ('' quando nao ha)."""
+    reg = content.get("customer_registration") if isinstance(content, dict) else None
+    if not isinstance(reg, dict): return ""
+    return "".join(ch for ch in str(reg.get("cpf") or "") if ch.isdigit())
+
+def _norm_endereco(s):
+    """Texto de endereco para COMPARAR (nunca para imprimir): minusculas, sem acento, sem
+    pontuacao, espacos unicos. 'Av. Sao Joao,  1250' == 'av sao joao 1250'."""
+    s = unicodedata.normalize("NFKD", str(s or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    s = "".join(c if c.isalnum() else " " for c in s)
+    return " ".join(s.split())
+
+def _rua_numero_da_frase(frase):
+    """(rua, numero) de uma frase de endereco: o numero e o primeiro token so de digitos; a rua,
+    o que vem antes dele (sem um 'n'/'no'/'numero' solto no fim, do 'n. 1250' / 'nº 1250')."""
+    toks = _norm_endereco(frase).split()
+    for i, t in enumerate(toks):
+        if t.isdigit():
+            rua = toks[:i]
+            while rua and rua[-1] in ("n", "no", "nro", "num", "numero", "o"):
+                rua = rua[:-1]
+            return " ".join(rua), t
+    return "", ""
+
+def _chave_endereco_cadastro(reg):
+    """(rua, numero, cidade) normalizados do endereco do cadastro: endereco_partes quando vem,
+    senao a frase (cidade fica vazia)."""
+    p = reg.get("endereco_partes") if isinstance(reg, dict) else None
+    if isinstance(p, dict) and (p.get("rua") or p.get("numero")):
+        return (_norm_endereco(p.get("rua")), _norm_endereco(p.get("numero")), _norm_endereco(p.get("cidade")))
+    rua, num = _rua_numero_da_frase(reg.get("endereco") if isinstance(reg, dict) else "")
+    return (rua, num, "")
+
+def _chave_endereco_entrega(content):
+    """(rua, numero, cidade) normalizados do endereco de ENTREGA que o cupom imprime: campos
+    separados quando vem (mesmos nomes do _bloco_endereco), senao a frase pronta."""
+    if not isinstance(content, dict): return ("", "", "")
+    rua = _campo(content, "delivery_address_line1", "delivery_address_street", "delivery_street")
+    num = _campo(content, "delivery_number", "delivery_address_number")
+    cid = _campo(content, "delivery_city", "delivery_address_city")
+    obj = content.get("delivery_address")
+    if isinstance(obj, dict):
+        rua = rua or str(obj.get("street") or obj.get("rua") or obj.get("address_line1") or "")
+        num = num or str(obj.get("number") or obj.get("numero") or "")
+        cid = cid or str(obj.get("city") or obj.get("cidade") or "")
+    if rua and num:
+        return (_norm_endereco(rua), _norm_endereco(num), _norm_endereco(cid))
+    frase = obj if isinstance(obj, str) else _campo(content, "delivery_address_full")
+    r2, n2 = _rua_numero_da_frase(frase or rua)
+    return (r2, n2, _norm_endereco(cid))
+
+def _cadastro_mesmo_endereco_da_entrega(content):
+    """O endereco do cadastro e o MESMO da entrega ja impressa? Rua + numero iguais (e cidade,
+    quando as duas tem); na duvida (falta rua ou numero de um lado) responde False e as duas
+    linhas saem."""
+    reg = content.get("customer_registration") if isinstance(content, dict) else None
+    if not isinstance(reg, dict): return False
+    r1, n1, c1 = _chave_endereco_cadastro(reg)
+    r2, n2, c2 = _chave_endereco_entrega(content)
+    if not (r1 and n1 and r2 and n2): return False
+    if r1 != r2 or n1 != n2: return False
+    return not (c1 and c2) or c1 == c2
+
+def _bloco_cadastro_cliente(content, w=48, sem_endereco=False):
+    """Bloco "CADASTRO DO CLIENTE" com nome, CPF/CNPJ, telefone, e-mail e endereco do cadastro,
+    no mesmo estilo dos outros blocos do cupom (separador + titulo centralizado). Campo vazio nao
+    gera linha; texto longo quebra na palavra com a continuacao recuada. [] quando o content nao
+    traz customer_registration (ou ele veio vazio). sem_endereco=True omite a linha "End.:" (cupom
+    de entrega com o mesmo endereco ja impresso)."""
+    if not isinstance(content, dict): return []
+    reg = content.get("customer_registration")
+    if not isinstance(reg, dict): return []
+    linhas = []
+    def add(rotulo, valor):
+        valor = str(valor or "").strip()
+        if not valor: return
+        partes = _wrap_linhas(f"{rotulo} {valor}", w)
+        if not partes: return
+        linhas.append(partes[0])
+        if len(partes) > 1:
+            linhas.extend(_wrap_linhas(" ".join(partes[1:]), w, "  "))
+    add("Nome:", reg.get("nome"))
+    doc = _doc_do_cadastro(content)
+    if doc:
+        add("CNPJ:" if len(doc) == 14 else "CPF:", _fmt_cpf_cnpj(doc))
+    if reg.get("telefone"):
+        add("Tel:", _fmt_telefone(reg.get("telefone")))
+    add("E-mail:", reg.get("email"))
+    if not sem_endereco:
+        add("End.:", _endereco_do_cadastro(reg))
+    if not linhas: return []
+    return ["-" * w, "CADASTRO DO CLIENTE".center(w)] + linhas
+
+def _linhas_documento_cliente(content, w=48, entrega=False):
+    """O que sai logo abaixo de Cliente/Tel nos cupons do CLIENTE (caixa, retirada, balcao e
+    entrega). Cozinha, bar e DANFE nao chamam.
+      * Com customer_registration e "Imprimir dados do cliente" ligado (print_customer_info):
+        o bloco CADASTRO DO CLIENTE. A linha "CPF na nota:" so sai se o bloco NAO trouxer
+        documento — o CPF nunca sai duas vezes.
+      * entrega=True (cupom de ENTREGA): se o endereco do cadastro e o mesmo da entrega ja
+        impressa, o bloco sai sem a linha "End.:".
+      * Sem o bloco (ou com print_customer_info desligado): so a linha "CPF na nota:" da v5.86,
+        exatamente como na v5.88."""
+    cpf = _linha_cpf_na_nota(content)
+    # Mesma leitura do show_phone do _fmt: o switch da loja vale para os dados de contato.
+    mostra = isinstance(content, dict) and bool(content.get("print_customer_info", True))
+    sem_end = bool(entrega) and _cadastro_mesmo_endereco_da_entrega(content)
+    bloco = _bloco_cadastro_cliente(content, w, sem_endereco=sem_end) if mostra else []
+    if not bloco:
+        return [cpf] if cpf else []
+    return ([cpf] if cpf and not _doc_do_cadastro(content) else []) + bloco
+
 def _linha_sku_item(item):
     """Linha '  SKU: X' logo abaixo da linha do codigo de barras (v5.84), em todo cupom que tem a
     linha 'Cod:'. Sempre texto: SKU e codigo interno da loja, nao EAN, e nao vira barras.
@@ -2530,8 +2682,9 @@ def _fmt(content, jt, pt, imp=None):
             if c2 and ph: out += _par(c2, ph, w)
             elif c2: out.append(f"Cliente: {c2}")
             elif ph: out.append(f"Tel: {ph}")
-        _cpf = _linha_cpf_na_nota(content)
-        if _cpf: out.append(_cpf)
+        # v5.89: CPF na nota OU o bloco do cadastro do cliente (loja com a chave ligada); no
+        # cupom de ENTREGA (tp_padrao "delivery") sem "End.:" quando e o mesmo endereco da entrega
+        out += _linhas_documento_cliente(content, w, entrega=(tp_padrao == "delivery"))
         if formato == "compacto": out += _endereco_corrido(content)   # o entregador le no topo
         return out
 
@@ -2628,8 +2781,8 @@ def _fmt(content, jt, pt, imp=None):
             # Telefone do cliente (controlado por print_customer_info)
             ph=content.get("customer_phone","")
             if ph and show_phone: ll.append(f"Tel: {ph}")
-            _cpf=_linha_cpf_na_nota(content)
-            if _cpf: ll.append(_cpf)
+            # v5.89: CPF na nota OU o bloco do cadastro do cliente (loja com a chave ligada)
+            ll += _linhas_documento_cliente(content, w)
         else:
             ll += _cab_entrega(content, _fmt_ent)
         # AGENDADO: logo apos Cliente/Mesa/Tel e ANTES dos itens, com separador + negrito 2x2
@@ -2846,8 +2999,8 @@ def _fmt(content, jt, pt, imp=None):
         if c2: ll.append(f"Cliente: {c2}")
         ph=content.get("customer_phone","")
         if ph and show_phone: ll.append(f"Tel: {ph}")
-        _cpf=_linha_cpf_na_nota(content)
-        if _cpf: ll.append(_cpf)
+        # v5.89: CPF na nota OU o bloco do cadastro do cliente (loja com a chave ligada)
+        ll += _linhas_documento_cliente(content, w)
         cod=content.get("pickup_code","")
         if cod: ll.append(f"Codigo: {cod}".center(w))
         # AGENDADO antes dos itens (mesma regra do cupom): quem retira precisa ver o horario
@@ -2889,8 +3042,9 @@ def _fmt(content, jt, pt, imp=None):
             if c2: ll.append(f"Cliente: {c2}")
             t2=content.get("customer_phone","")
             if t2 and show_phone: ll.append(f"Tel: {t2}")
-            _cpf=_linha_cpf_na_nota(content)
-            if _cpf: ll.append(_cpf)
+            # v5.89: CPF na nota OU o bloco do cadastro do cliente (loja com a chave ligada);
+            # cupom de ENTREGA: sem "End.:" no bloco quando e o mesmo endereco da entrega
+            ll += _linhas_documento_cliente(content, w, entrega=True)
         else:
             ll += _cab_entrega(content, _fmt_ent, "delivery")
         # AGENDADO antes dos itens (mesma regra do cupom): entrega agendada sai com o horario
@@ -3301,7 +3455,7 @@ def poll():
     else: status_poll="Ativo - aguardando"
     _atualizar_icone()
 
-CURRENT_VERSION = "5.88"
+CURRENT_VERSION = "5.89"
 # AGLR-5: o manifesto vem do dominio proprio (espelho do version.json da main na EC2
 # PROJETOS, com os exe servidos de la). O caminho antigo do GitHub fica como RESERVA: ele
 # so funciona pelo redirect que o GitHub mantem desde a transferencia do repositorio para a
