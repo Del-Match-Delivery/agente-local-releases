@@ -12,6 +12,8 @@ venv_build\Scripts\python.exe tests\test_ui_config.py   # tela Configuracoes REA
 venv_build\Scripts\python.exe tests\test_ajustes_cupom.py  # v5.87: negrito so obs, valores de mercado, nome do produto, formato delivery, loja na comanda; AGENTE_ANTERIOR=<v5.86> compara byte a byte
 venv_build\Scripts\python.exe tests\test_comanda_nao_vira_danfe.py  # v5.88: comanda nunca vira DANFE (proc_job real, caixa + cozinha); AGENTE_ANTERIOR=<v5.87> reproduz o defeito e compara byte a byte
 venv_build\Scripts\python.exe tests\test_checar_manifesto.py --ao-vivo  # check da esteira: exe do version.json publicado antes do merge na main
+venv_build\Scripts\python.exe tests\test_instalador.py      # instalador: codigo CT, pastas, config, certificado (windows/truststore/certifi), codigo pendente, reserva do download
+venv_build\Scripts\python.exe tests\test_instalador_e2e.py  # instalador de verdade contra servidor local, cenarios A-L (abre janelas por instantes)
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\runtime_test.ps1 -Dist dist_5.80
 ```
 
