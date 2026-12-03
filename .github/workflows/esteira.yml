@@ -121,8 +121,4 @@ jobs:
           BASE: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          if [ ! -f version.json ]; then
-            echo "sem version.json nesta branch; nada a validar"
-            exit 0
-          fi
           python3 .github/scripts/checar_manifesto_publicado.py

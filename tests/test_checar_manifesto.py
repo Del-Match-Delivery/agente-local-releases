@@ -13,7 +13,7 @@ spec.loader.exec_module(C)
 
 REPO = "Del-Match-Delivery/agente-local-releases"
 URL = f"https://github.com/{REPO}/releases/download/v9.99/AgenteLocal.exe"
-BOM = {"name": "AgenteLocal.exe", "size": 20_367_627, "digest": "sha256:" + "ab" * 32}
+BOM = {"name": "AgenteLocal.exe", "size": 20_367_627, "state": "uploaded", "digest": "sha256:" + "ab" * 32}
 
 
 def buscar_com(releases):
@@ -29,19 +29,28 @@ def manifesto(url=URL, latest=URL):
     return {"version": "5.77", "url": url, "latest_version": "9.99", "latest_url": latest}
 
 
+def publico_simulado(url):
+    pass
+
+
+def conferir_simulado(info, repo, **kwargs):
+    kwargs.setdefault("verificar", publico_simulado)
+    return C.conferir(info, repo, **kwargs)
+
+
 # 1) release publicada com o exe: passa
-p, ok = C.conferir(manifesto(), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}))
+p, ok = conferir_simulado(manifesto(), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}))
 assert p == [] and len(ok) == 1, (p, ok)   # url e latest_url iguais: confere uma vez so
 print("1) release publicada com o exe: passa OK")
 
 # 2) o caso de 01/12: release nao existe (ou rascunho, que a API tambem nao devolve por tag)
-p, ok = C.conferir(manifesto(), REPO, buscar=buscar_com({}))
+p, ok = conferir_simulado(manifesto(), REPO, buscar=buscar_com({}))
 assert len(p) == 1 and "v9.99 nao existe" in p[0] and "ANTES do merge" in p[0], p
 print("2) release inexistente/rascunho: reprova com a instrucao de publicar antes OK")
 
 # 3) url e latest_url diferentes: os dois precisam existir
 velha = f"https://github.com/{REPO}/releases/download/v9.98/AgenteLocal.exe"
-p, ok = C.conferir(manifesto(url=velha), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}))
+p, ok = conferir_simulado(manifesto(url=velha), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}))
 assert len(p) == 1 and "v9.98" in p[0] and len(ok) == 1, (p, ok)
 print("3) url e latest_url diferentes: confere os dois OK")
 
@@ -49,16 +58,16 @@ print("3) url e latest_url diferentes: confere os dois OK")
 for assets, trecho in (([{"name": "Outro.exe", "size": 9e6, "digest": "sha256:x"}], "nao tem o asset"),
                        ([dict(BOM, size=1000)], "pequeno demais"),
                        ([dict(BOM, digest=None)], "sha256")):
-    p, _ = C.conferir(manifesto(), REPO, buscar=buscar_com({"v9.99": {"assets": assets}}))
+    p, _ = conferir_simulado(manifesto(), REPO, buscar=buscar_com({"v9.99": {"assets": assets}}))
     assert len(p) == 1 and trecho in p[0], (trecho, p)
 print("4) sem o asset / pequeno demais / sem sha256: reprova OK")
 
 # 5) endereco fora das releases do repositorio (o espelho recusaria)
 for u in ("https://agente.delmatch.com.br/releases/v9.99/AgenteLocal.exe",
           "https://github.com/outro/repo/releases/download/v9.99/AgenteLocal.exe"):
-    p, _ = C.conferir(manifesto(url=u, latest=u), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}))
+    p, _ = conferir_simulado(manifesto(url=u, latest=u), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}))
     assert len(p) == 1 and "nao e asset de release" in p[0], p
-p, _ = C.conferir({"version": "5.77"}, REPO, buscar=buscar_com({}))
+p, _ = conferir_simulado({"version": "5.77"}, REPO, buscar=buscar_com({}))
 assert p == ["version.json sem url/latest_url"], p
 print("5) endereco de fora / manifesto sem url: reprova OK")
 
@@ -66,7 +75,7 @@ print("5) endereco de fora / manifesto sem url: reprova OK")
 def quebra(caminho, token):
     raise urllib.error.HTTPError(caminho, 500, "erro", {}, None)
 try:
-    C.conferir(manifesto(), REPO, buscar=quebra)
+    conferir_simulado(manifesto(), REPO, buscar=quebra)
     raise AssertionError("deveria propagar o 500")
 except urllib.error.HTTPError as e:
     assert e.code == 500
@@ -76,10 +85,12 @@ print("6) API fora do ar: o check falha em vez de aprovar OK")
 # 7) main() de ponta a ponta: exit 1 na main, exit 0 com aviso na staging (sem rede: buscar trocado)
 def rodar_main(base, info, releases):
     d = Path(tempfile.mkdtemp(prefix="esteira_"))
-    (d / "version.json").write_text("﻿" + json.dumps(info), encoding="utf-8")   # com BOM, como o Bloco de Notas grava
-    antes, orig = os.getcwd(), C.api_github
+    if info is not None:
+        (d / "version.json").write_text("﻿" + json.dumps(info), encoding="utf-8")   # com BOM, como o Bloco de Notas grava
+    antes, orig, verificar_orig = os.getcwd(), C.api_github, C.verificar_download
     os.environ.update(BASE=base, REPO=REPO)
     C.api_github = buscar_com(releases)
+    C.verificar_download = publico_simulado
     out = io.StringIO()
     try:
         os.chdir(d)
@@ -88,6 +99,7 @@ def rodar_main(base, info, releases):
     finally:
         os.chdir(antes)
         C.api_github = orig
+        C.verificar_download = verificar_orig
     return rc, out.getvalue()
 
 
@@ -98,6 +110,28 @@ assert rc == 0 and "::warning file=version.json::" in out and "so aviso" in out,
 rc, out = rodar_main("main", manifesto(), {"v9.99": {"assets": [BOM]}})
 assert rc == 0 and "ok: v9.99/AgenteLocal.exe" in out, out
 print("7) main reprova (exit 1), staging so avisa, publicado passa OK")
+
+# Rascunho visível ao token, asset em upload e digest malformado.
+for release, trecho in (
+    ({"draft": True, "assets": [BOM]}, "rascunho"),
+    ({"assets": [dict(BOM, state="new")]}, "enviado"),
+    ({"assets": [dict(BOM, digest="sha256:abc")]}, "sha256"),
+):
+    p, ok = conferir_simulado(manifesto(), REPO, buscar=buscar_com({"v9.99": release}))
+    assert len(p) == 1 and trecho in p[0] and not ok, (p, ok)
+
+
+def download_404(url):
+    raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+
+p, ok = conferir_simulado(
+    manifesto(), REPO, buscar=buscar_com({"v9.99": {"assets": [BOM]}}), verificar=download_404,
+)
+assert len(p) == 1 and "download público falhou" in p[0] and not ok, (p, ok)
+assert rodar_main("main", None, {})[0] == 1
+assert rodar_main("staging", None, {})[0] == 0
+print("Regressões de rascunho, download público e manifesto ausente: OK")
 
 # 8) ao vivo: o manifesto de hoje passa; o de 01/12 (v5.89 sem release) teria sido barrado
 if "--ao-vivo" in sys.argv:

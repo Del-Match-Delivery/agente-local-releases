@@ -47,10 +47,24 @@ def api_github(caminho, token):
         return json.loads(r.read())
 
 
-def conferir(info, repo, token=None, buscar=api_github):
+def verificar_download(url):
+    req = urllib.request.Request(
+        url, headers={"Range": "bytes=0-1", "User-Agent": "esteira-agente-local"}
+    )
+    with urllib.request.urlopen(req, timeout=30) as resposta:
+        if resposta.read(2) != b"MZ":
+            raise ValueError("a resposta pública não começa com a assinatura MZ")
+
+
+def conferir(info, repo, token=None, buscar=api_github, verificar=verificar_download):
     """Devolve (problemas, conferidos). `buscar` e trocado nos testes."""
     problemas, conferidos = [], []
-    urls = sorted({info.get(k) for k in ("url", "latest_url") if info.get(k)})
+    if not isinstance(info, dict):
+        return ["version.json precisa conter um objeto JSON"], conferidos
+    campos = ("url", "latest_url")
+    if any(info.get(k) is not None and not isinstance(info[k], str) for k in campos):
+        return ["url/latest_url precisam ser texto no version.json"], conferidos
+    urls = sorted({info[k] for k in campos if info.get(k)})
     if not urls:
         return ["version.json sem url/latest_url"], conferidos
     padrao = padrao_url(repo)
@@ -69,17 +83,28 @@ def conferir(info, repo, token=None, buscar=api_github):
                 f"a release {tag} nao existe (ou ainda e rascunho). Publique a release com {nome} "
                 f"ANTES do merge e rode este check de novo (Re-run jobs).")
             continue
+        if rel.get("draft"):
+            problemas.append(f"a release {tag} ainda é rascunho. Publique antes do merge.")
+            continue
         asset = next((a for a in rel.get("assets") or [] if a.get("name") == nome), None)
         if asset is None:
             problemas.append(f"a release {tag} existe, mas nao tem o asset {nome}.")
+            continue
+        if asset.get("state") != "uploaded":
+            problemas.append(f"{tag}/{nome} ainda não foi enviado completamente.")
             continue
         tamanho = int(asset.get("size") or 0)
         if tamanho < TAMANHO_MIN:
             problemas.append(f"{tag}/{nome} tem {tamanho} bytes: pequeno demais para ser o agente.")
             continue
         digest = str(asset.get("digest") or "")
-        if not digest.startswith("sha256:"):
+        if not re.fullmatch(r"sha256:[a-fA-F0-9]{64}", digest):
             problemas.append(f"{tag}/{nome}: o GitHub nao informou o sha256 do asset, e o espelho exige.")
+            continue
+        try:
+            verificar(url)
+        except (OSError, ValueError) as e:
+            problemas.append(f"{tag}/{nome}: download público falhou ({e}).")
             continue
         conferidos.append(f"{tag}/{nome} ({tamanho} bytes, {digest[:19]}...)")
     return problemas, conferidos
@@ -88,9 +113,15 @@ def conferir(info, repo, token=None, buscar=api_github):
 def main():
     base = os.environ.get("BASE", "main")
     repo = os.environ.get("REPO") or "Del-Match-Delivery/agente-local-releases"
-    with open("version.json", encoding="utf-8-sig") as f:
-        info = json.load(f)
-    problemas, conferidos = conferir(info, repo, os.environ.get("GH_TOKEN"), buscar=api_github)
+    try:
+        with open("version.json", encoding="utf-8-sig") as f:
+            info = json.load(f)
+        problemas, conferidos = conferir(
+            info, repo, os.environ.get("GH_TOKEN"), buscar=api_github,
+            verificar=verificar_download,
+        )
+    except (OSError, ValueError) as e:
+        problemas, conferidos = [f"não foi possível validar o manifesto: {e}"], []
     for c in conferidos:
         print(f"ok: {c}")
     nivel = "error" if base == "main" else "warning"
