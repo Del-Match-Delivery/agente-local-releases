@@ -165,4 +165,86 @@ assert I.credencial_pendente(ESPERADO) is None and not I._arquivo_pendente().exi
 I.apagar_pendente()   # apagar de novo nao quebra
 print("7) credencial pendente: reaproveita so o mesmo codigo e some depois de instalar OK")
 
+# 8) reserva do download (2.2): manifesto -> espelho -> releases publicadas
+GH = "https://github.com/Del-Match-Delivery/agente-local-releases/releases/download"
+assert I._do_manifesto({"version": "5.77", "url": f"{GH}/v5.88/AgenteLocal.exe", "latest_version": "5.89",
+                        "latest_url": f"{GH}/v5.89/AgenteLocal.exe"}) == [
+    (f"{GH}/v5.89/AgenteLocal.exe", "5.89"), (f"{GH}/v5.88/AgenteLocal.exe", "5.88")]
+assert I._do_manifesto({"latest_version": "5.89", "latest_url": "https://x/a.exe", "url": "https://x/a.exe"}) == [
+    ("https://x/a.exe", "5.89")], "url repetida sai uma vez so"
+assert I._do_manifesto({"latest_url": "http://exemplo.com/a.exe", "url": "ftp://x"}) == [], "so https"
+assert I._do_manifesto("lixo") == [] and I._do_manifesto({"version": "5.77"}) == []
+rels = [{"tag_name": "installer", "assets": [{"name": "AgenteLocal.exe", "browser_download_url": "https://i/a.exe"}]},
+        {"tag_name": "v5.87", "assets": [{"name": "AgenteLocal.exe", "browser_download_url": "https://r/587.exe"}]},
+        {"tag_name": "v5.100", "draft": True, "assets": [{"name": "AgenteLocal.exe", "browser_download_url": "https://r/d.exe"}]},
+        {"tag_name": "v5.99", "prerelease": True, "assets": [{"name": "AgenteLocal.exe", "browser_download_url": "https://r/p.exe"}]},
+        {"tag_name": "v5.89", "assets": ["lixo", {"name": "AgenteLocal.exe.sha256", "browser_download_url": "https://r/s"},
+                                         {"name": "AgenteLocal.exe", "browser_download_url": "https://r/589.exe"}]},
+        {"tag_name": "v5.9", "assets": [{"name": "AgenteLocal.exe", "browser_download_url": "https://r/59.exe"}]}]
+assert I._da_api(rels) == [("https://r/589.exe", "5.89"), ("https://r/587.exe", "5.87")], I._da_api(rels)
+assert I._da_api({"message": "API rate limit exceeded"}) == []
+
+baixados = []
+orig_fontes, orig_baixar = I._fontes, I.baixar_agente
+
+
+def _baixar_falso(ruins):
+    def f(url, destino, progresso=None):
+        baixados.append(url)
+        if url in ruins:
+            raise I.ErroInstalacao("O download do agente falhou. Verifique a internet deste computador e tente de novo.")
+    return f
+
+
+lidas = []
+
+
+def _fonte(nome, lista=None, erro=None):
+    def ler():
+        lidas.append(nome)
+        if erro:
+            raise I.ErroInstalacao(erro)
+        return lista
+    return (nome, ler)
+
+
+try:
+    # caso de 01/12: a v5.89 anunciada da 404 -> mesma versao pelo espelho; releases nem consultadas
+    I._fontes = lambda: (_fonte("manifesto", [("https://gh/589", "5.89")]), _fonte("espelho", [("https://esp/589", "5.89")]),
+                         _fonte("releases", [("https://gh/587", "5.87")]))
+    I.baixar_agente = _baixar_falso({"https://gh/589"})
+    tentativas = []
+    assert I.baixar_com_reserva(Path("x"), ao_tentar=lambda v, o, r: tentativas.append((v, o, r))) == ("5.89", "https://esp/589")
+    assert baixados == ["https://gh/589", "https://esp/589"] and lidas == ["manifesto", "espelho"], (baixados, lidas)
+    assert tentativas == [("5.89", "manifesto", False), ("5.89", "espelho", True)], tentativas
+    # manifesto ilegivel (certificado, rede) -> espelho; endereco repetido em duas fontes e baixado uma vez
+    baixados.clear(); lidas.clear()
+    I._fontes = lambda: (_fonte("manifesto", erro="sem rede"), _fonte("espelho", [("https://a", "5.89"), ("https://a", "5.89")]),
+                         _fonte("releases", [("https://a", "5.89"), ("https://b", "5.87")]))
+    I.baixar_agente = _baixar_falso({"https://a"})
+    assert I.baixar_com_reserva(Path("x")) == ("5.87", "https://b") and baixados == ["https://a", "https://b"], baixados
+    # tudo falha: a mensagem e a do PRIMEIRO erro (caminho principal)
+    baixados.clear(); lidas.clear()
+    I._fontes = lambda: (_fonte("manifesto", [("https://gh/589", "5.89")]), _fonte("espelho", erro="espelho fora"),
+                         _fonte("releases", []))
+    I.baixar_agente = _baixar_falso({"https://gh/589"})
+    try:
+        I.baixar_com_reserva(Path("x"))
+        raise AssertionError("deveria falhar")
+    except I.ErroInstalacao as e:
+        assert "download do agente falhou" in str(e), e
+    # nenhuma fonte com endereco: mensagem de manifesto sem endereco
+    I._fontes = lambda: (_fonte("manifesto", []), _fonte("espelho", []), _fonte("releases", []))
+    try:
+        I.baixar_com_reserva(Path("x"))
+        raise AssertionError("deveria falhar")
+    except I.ErroInstalacao as e:
+        assert "sem o endereço" in str(e), e
+finally:
+    I._fontes, I.baixar_agente = orig_fontes, orig_baixar
+# fontes reais: GitHub, espelho e releases, nessa ordem, todas https
+assert [n for n, _ in I._fontes()] == ["manifesto", "espelho", "releases"]
+assert I.ESPELHO_URL.startswith("https://agente.delmatch.com.br/") and I.RELEASES_API_URL.startswith("https://api.github.com/")
+print("8) reserva: 404 na versao anunciada -> espelho -> releases; so consulta a proxima fonte se precisar OK")
+
 print("\nTODOS OS TESTES DO INSTALADOR (unitarios) PASSARAM")

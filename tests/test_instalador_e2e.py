@@ -4,7 +4,7 @@
 # sem registro/atalho, sem abrir o agente, sem clipboard (o cenario B grava e RESTAURA a area
 # de transferencia). A janela do instalador abre por alguns segundos em cada cenario.
 #
-#   venv_build\Scripts\python.exe tests\test_instalador_e2e.py            # cenarios A-F
+#   venv_build\Scripts\python.exe tests\test_instalador_e2e.py            # cenarios A-K (I-K: reserva do download)
 #   venv_build\Scripts\python.exe tests\test_instalador_e2e.py --telas    # + capturas de tela em tests\_telas_instalador
 import http.server, json, os, shutil, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
@@ -16,6 +16,8 @@ CODIGO = "CT-7K3M-9Q2F"
 TOKEN_VALIDO = "k" * 40
 API_KEY = "Ab12" * 10
 FAKE_EXE = b"MZ" + bytes(3_500_000)
+FAKE_EXE_ESPELHO = FAKE_EXE + b"E"    # cada fonte entrega bytes diferentes: da para saber de onde veio
+FAKE_EXE_RELEASE = FAKE_EXE + b"R"
 TELAS = "--telas" in sys.argv
 PASTA_TELAS = PROJ / "tests" / "_telas_instalador"
 
@@ -27,6 +29,16 @@ class Estado:
     versao_lida = 0
     atraso_download = 0.0   # segundos, para as capturas de tela
     falhar_download = 0     # quantos downloads seguidos devolvem 500
+    # reservas do instalador 2.2
+    latest_404 = False      # o caso de 01/12/2026: version.json aponta para release que nao existe
+    espelho_fora = False
+    releases_fora = False
+    espelho_lido = 0
+    releases_lida = 0
+
+
+def reservas_normais():
+    Estado.latest_404 = Estado.espelho_fora = Estado.releases_fora = False
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -41,6 +53,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _exe(self, dados):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(dados)))
+        self.end_headers()
+        self.wfile.write(dados)
+
     def do_GET(self):
         base = f"http://127.0.0.1:{self.server.server_address[1]}"
         if self.path.startswith("/version.json"):
@@ -48,7 +67,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # 'version' congelado em 5.77 como no repositorio; o instalador deve preferir latest_*
             return self._json(200, {"version": "5.77", "url": base + "/velho.exe",
                                     "latest_version": "9.99", "latest_url": base + "/AgenteLocal.exe"})
+        if self.path.startswith("/espelho/version.json"):
+            Estado.espelho_lido += 1
+            if Estado.espelho_fora:
+                return self._json(500, {"error": "espelho fora"})
+            u = base + "/espelho/v9.98/AgenteLocal.exe"
+            return self._json(200, {"version": "5.77", "url": u, "latest_version": "9.98", "latest_url": u})
+        if self.path.startswith("/releases"):
+            Estado.releases_lida += 1
+            if Estado.releases_fora:
+                return self._json(500, {"error": "api fora"})
+            def rel(tag, draft=False, pre=False, nome="AgenteLocal.exe"):
+                return {"tag_name": tag, "draft": draft, "prerelease": pre,
+                        "assets": [{"name": nome, "browser_download_url": f"{base}/rel/{tag}/{nome}"}]}
+            # fora de ordem de proposito; so a v9.97 serve (rascunho, pre-release e 'installer' ficam de fora)
+            return self._json(200, [rel("installer", nome="InstalarAgente.exe"), rel("v9.95"),
+                                    rel("v10.0", draft=True), rel("v9.99", pre=True), rel("v9.97")])
+        if self.path == "/espelho/v9.98/AgenteLocal.exe":
+            return self._json(500, {"error": "fora"}) if Estado.espelho_fora else self._exe(FAKE_EXE_ESPELHO)
+        if self.path.startswith("/rel/v9.9"):
+            return self._json(500, {"error": "fora"}) if Estado.releases_fora else self._exe(FAKE_EXE_RELEASE)
         if self.path == "/AgenteLocal.exe":
+            if Estado.latest_404:
+                return self._json(404, {"error": "Not Found"})
             if Estado.falhar_download > 0:
                 Estado.falhar_download -= 1
                 return self._json(500, {"error": "falha simulada"})
@@ -108,7 +149,8 @@ def cenario(nome):
 
 
 def rodar(overrides, timeout=120, esperar=True):
-    t = {"version_url": BASE + "/version.json", "supabase_url": BASE, "sem_registro": True, "sem_abrir": True,
+    t = {"version_url": BASE + "/version.json", "espelho_url": BASE + "/espelho/version.json",
+         "releases_api_url": BASE + "/releases", "supabase_url": BASE, "sem_registro": True, "sem_abrir": True,
          "sem_clipboard": True, "sem_taskkill": True, "auto_fechar_ms": 900, "nome_exe": "ComprouTai-Instalar.exe"}
     t.update(overrides)
     env = dict(os.environ, COMPROUTAI_INSTALADOR_TESTE=json.dumps(t))
@@ -152,6 +194,7 @@ corpo, cab = Estado.claims[-1]
 assert corpo["code"] == CODIGO and corpo["token"] == CODIGO and corpo["device_name"] == socket.gethostname(), corpo
 assert cab.get("apikey") and cab.get("authorization", "").startswith("Bearer "), cab
 assert Estado.versao_lida == 1 and (d / "dados" / "instalador.log").exists()
+assert Estado.espelho_lido == 0 and Estado.releases_lida == 0, "A: caminho principal ok nao consulta as reservas"
 assert "latest" in open(d / "dados" / "instalador.log", encoding="utf-8").read() or True
 print("A) codigo no nome do arquivo '(1).exe': claim -> download (latest_url) -> exe + config.json completo OK")
 
@@ -230,8 +273,10 @@ d = cenario("H")
 Estado.usados.clear()
 claims_antes = len(Estado.claims)
 Estado.falhar_download = 1
+Estado.espelho_fora = Estado.releases_fora = True   # sem reserva: o download falha de verdade
 args_h = {"install_dir": str(d / "Agente"), "data_dir": str(d / "dados"), "nome_exe": "ComprouTai-Instalar-CT-7K3M-9Q2F.exe"}
 rc = rodar(args_h)
+reservas_normais()
 assert rc == 2, f"H1: saida {rc} (esperado 2 = tela de erro do download)"
 assert not (d / "Agente" / "AgenteLocal.exe").exists() and not (d / "dados" / "config.json").exists()
 assert (d / "dados" / "instalacao_pendente.json").exists(), "H1: credencial resgatada deveria ficar guardada"
@@ -242,6 +287,47 @@ cfg = config_de(d)
 assert cfg["token"] == API_KEY and cfg["restaurant_id"] == "loja-1", cfg
 assert not (d / "dados" / "instalacao_pendente.json").exists(), "H2: pendente deveria sumir depois de instalar"
 print("H) download falhou apos o claim: segunda tentativa reaproveita a chave (1 claim so) OK")
+
+
+def log_de(d):
+    return (d / "dados" / "instalador.log").read_text(encoding="utf-8")
+
+
+# ── I) o caso de 01/12/2026: version.json aponta para release inexistente (404) -> instala do espelho ─
+d = cenario("I")
+Estado.usados.clear()
+Estado.latest_404 = True
+rc = rodar({"install_dir": str(d / "Agente"), "data_dir": str(d / "dados"), "nome_exe": "ComprouTai-Instalar-CT-7K3M-9Q2F.exe"})
+reservas_normais()
+assert rc == 0, f"I: saida {rc}"
+assert (d / "Agente" / "AgenteLocal.exe").read_bytes() == FAKE_EXE_ESPELHO, "I: deveria ter vindo do espelho"
+assert config_de(d)["token"] == API_KEY
+log = log_de(d)
+assert "[RESERVA] agente v9.98 baixado de espelho" in log and "[OK] v9.98" in log, log[-800:]
+print("I) release anunciada nao existe (404): instala a v9.98 do espelho, loja conectada OK")
+
+# ── J) espelho tambem fora: instala a release publicada mais nova (ignora rascunho, pre-release, installer) ─
+d = cenario("J")
+Estado.usados.clear()
+Estado.latest_404 = Estado.espelho_fora = True
+rc = rodar({"install_dir": str(d / "Agente"), "data_dir": str(d / "dados"), "nome_exe": "ComprouTai-Instalar-CT-7K3M-9Q2F.exe"})
+reservas_normais()
+assert rc == 0, f"J: saida {rc}"
+assert (d / "Agente" / "AgenteLocal.exe").read_bytes() == FAKE_EXE_RELEASE, "J: deveria ter vindo das releases"
+log = log_de(d)
+assert "[RESERVA] agente v9.97 baixado de releases" in log and "[OK] v9.97" in log, log[-800:]
+print("J) espelho fora tambem: instala a v9.97 (release publicada mais nova) OK")
+
+# ── K) tudo fora: tela de erro, nada instalado, credencial guardada para o 'Tentar de novo' ─
+d = cenario("K")
+Estado.usados.clear()
+Estado.latest_404 = Estado.espelho_fora = Estado.releases_fora = True
+rc = rodar({"install_dir": str(d / "Agente"), "data_dir": str(d / "dados"), "nome_exe": "ComprouTai-Instalar-CT-7K3M-9Q2F.exe"})
+reservas_normais()
+assert rc == 2, f"K: saida {rc} (esperado 2 = tela de erro)"
+assert not (d / "Agente" / "AgenteLocal.exe").exists() and not (d / "dados" / "config.json").exists()
+assert (d / "dados" / "instalacao_pendente.json").exists()
+print("K) nenhuma fonte responde: tela de erro, nada gravado, codigo preservado OK")
 
 print("\nTODOS OS CENARIOS DE PONTA A PONTA DO INSTALADOR PASSARAM")
 

@@ -15,6 +15,14 @@ De onde vem a credencial (nesta ordem):
      (fluxo antigo). Se nao servir, cai na tela de digitar, sem alarde.
   4. Tela "Digite o codigo" (aceita tambem o token de API).
 
+De onde vem o agente (2.2): a primeira fonte que entregar um exe valido.
+  1. version.json do GitHub (latest_url, depois url) - o caminho de sempre.
+  2. Espelho agente.delmatch.com.br (o mesmo manifesto, com os exe servidos de la).
+  3. Releases publicadas do GitHub: o AgenteLocal.exe da versao mais nova.
+  Motivo: de 30/11 a 03/12/2026 o version.json apontou para a v5.89 sem a release existir; o
+  instalador parava no "Baixar o agente" (404) e nenhuma loja nova conseguia instalar. Com a
+  reserva, a loja sai com a ultima versao que responde e o auto-update leva a nova depois.
+
 O config.json e gravado COMPLETO (token + restaurant_id + nome) direto na pasta
 de dados do agente (%LOCALAPPDATA%\\AgenteLocalMIA, a mesma de _resolver_data_dir
 em agente_local.py): o agente sobe sem a tela de boas-vindas.
@@ -49,7 +57,8 @@ import tkinter.ttk as ttk
 
 def _teste():
     """Overrides para o teste de ponta a ponta (tests/test_instalador_e2e.py). Fora do teste
-    a variavel nao existe e tudo segue o padrao. Chaves: version_url, supabase_url, install_dir,
+    a variavel nao existe e tudo segue o padrao. Chaves: version_url, espelho_url, releases_api_url,
+    supabase_url, install_dir,
     data_dir, nome_exe, exe_agente, sem_registro, sem_abrir, sem_clipboard, sem_taskkill, auto_fechar_ms,
     ssl_simular_windows_sem_raiz (imita o PDV sem a raiz do GitHub no Windows)."""
     raw = os.environ.get("COMPROUTAI_INSTALADOR_TESTE", "")
@@ -64,7 +73,7 @@ def _teste():
 
 T = _teste()
 
-INSTALADOR_VERSAO = "2.1"
+INSTALADOR_VERSAO = "2.2"
 PRODUTO = "ComprouTai"
 NOME_AGENTE = "ComprouTai Agente"
 EXE_AGENTE = T.get("exe_agente") or "AgenteLocal.exe"   # o agente espera este nome (auto-update troca este arquivo)
@@ -72,6 +81,10 @@ SUPABASE_URL = "https://szlyzyflalerxuyxfxzh.supabase.co"
 SUPABASE_ANON = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InN6bHl6eWZsYWxlcnh1eXhmeHpoIiwi"
                  "cm9sZSI6ImFub24iLCJpYXQiOjE3NzQwMDkyNTQsImV4cCI6MjA4OTU4NTI1NH0.2UewBvzucel7wiuXv14mvgDmi_FmzCc-Zh2CISL9_VI")
 VERSION_URL = "https://raw.githubusercontent.com/delmatch-user/agente-local-releases/main/version.json"
+# Reservas do download (ver docstring): espelho do AGLR-5 e as releases publicadas do GitHub.
+ESPELHO_URL = "https://agente.delmatch.com.br/version.json"
+RELEASES_API_URL = "https://api.github.com/repos/Del-Match-Delivery/agente-local-releases/releases?per_page=20"
+ASSET_AGENTE = "AgenteLocal.exe"   # nome do asset nas releases (o arquivo instalado e EXE_AGENTE)
 ONDE_PEGAR_CODIGO = "no painel ComprouTai, em Integrações › Impressoras"
 _TAMANHO_MIN_EXE = 3 * 1024 * 1024   # piso de sanidade; o agente real tem ~20 MB
 REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -217,6 +230,14 @@ def _supabase_url():
 
 def _version_url():
     return T.get("version_url") or VERSION_URL
+
+
+def _espelho_url():
+    return T.get("espelho_url") or ESPELHO_URL
+
+
+def _releases_api_url():
+    return T.get("releases_api_url") or RELEASES_API_URL
 
 
 def _ssl_sem_verificacao():
@@ -396,21 +417,113 @@ def validar_token(token):
                          "e baixe o instalador por ele.", pode_digitar=True)
 
 
-def ler_versao_publicada():
-    req = urllib.request.Request(_version_url(), headers={"Cache-Control": "no-cache",
-                                                          "User-Agent": f"ComprouTai-Instalador/{INSTALADOR_VERSAO}"})
+_SEM_ENDERECO = "O arquivo de versões está sem o endereço do agente. Avise o suporte."
+_VERSAO_NA_URL = re.compile(r"/v(\d+(?:\.\d+)+)/[^/?]+\.exe(?:\?|$)", re.I)
+_TAG_AGENTE = re.compile(r"^v(\d+(?:\.\d+)+)$")
+
+
+def _url_ok(url):
+    """So https. O http local existe apenas no teste de ponta a ponta (servidor em 127.0.0.1)."""
+    return isinstance(url, str) and (url.startswith("https://") or (bool(T) and url.startswith("http://127.0.0.1")))
+
+
+def _ler_json(url, oque="Não consegui descobrir a versão atual do agente"):
+    req = urllib.request.Request(url, headers={"Cache-Control": "no-cache", "Accept": "application/json",
+                                               "User-Agent": f"ComprouTai-Instalador/{INSTALADOR_VERSAO}"})
     try:
         with _abrir(req, 20) as r:
-            info = json.loads(r.read())
+            return json.loads(r.read())
     except Exception as e:
-        _log(f"[VERSAO] {e}")
-        raise ErroInstalacao(_msg_rede(e, "Não consegui descobrir a versão atual do agente"))
-    # latest_* antes de version/url: 'version' fica congelado em 5.77 para os agentes antigos
-    url = info.get("latest_url") or info.get("url")
-    versao = info.get("latest_version") or info.get("version")
-    if not url:
-        raise ErroInstalacao("O arquivo de versões está sem o endereço do agente. Avise o suporte.")
-    return url, str(versao or "?")
+        _log(f"[VERSAO] {url.split('?')[0]}: {e}")
+        raise ErroInstalacao(_msg_rede(e, oque))
+
+
+def _do_manifesto(info):
+    """[(url, versao)] de um version.json: latest_url antes de url ('version' fica congelado em
+    5.77 para os agentes antigos, entao a versao vem de latest_version ou do caminho do exe)."""
+    if not isinstance(info, dict):
+        return []
+    ultima = str(info.get("latest_version") or "")
+    saida = []
+    for chave in ("latest_url", "url"):
+        url = info.get(chave)
+        if not _url_ok(url) or any(u == url for u, _ in saida):
+            continue
+        m = _VERSAO_NA_URL.search(url)
+        saida.append((url, m.group(1) if m else (ultima or "?")))
+    return saida
+
+
+def _da_api(releases):
+    """[(url, versao)] das releases publicadas do GitHub que tem o agente, da mais nova para a mais
+    velha (duas, para o caso de a mais nova tambem falhar). Ignora rascunho, pre-release e a tag
+    'installer'."""
+    achados = []
+    for rel in releases if isinstance(releases, list) else []:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        m = _TAG_AGENTE.match(str(rel.get("tag_name") or ""))
+        if not m:
+            continue
+        for a in rel.get("assets") or []:
+            if not isinstance(a, dict):
+                continue
+            url = a.get("browser_download_url")
+            if a.get("name") == ASSET_AGENTE and _url_ok(url):
+                achados.append((tuple(int(x) for x in m.group(1).split(".")), url, m.group(1)))
+    achados.sort(reverse=True)
+    return [(url, versao) for _, url, versao in achados[:2]]
+
+
+def ler_versao_publicada():
+    """(url, versao) do manifesto principal (version.json do GitHub)."""
+    lista = _do_manifesto(_ler_json(_version_url()))
+    if not lista:
+        raise ErroInstalacao(_SEM_ENDERECO)
+    return lista[0]
+
+
+def _fontes():
+    """Onde procurar o agente, em ordem. Cada fonte so e consultada se as anteriores falharem."""
+    return (("manifesto", lambda: _do_manifesto(_ler_json(_version_url()))),
+            ("espelho", lambda: _do_manifesto(_ler_json(_espelho_url()))),
+            ("releases", lambda: _da_api(_ler_json(_releases_api_url()))))
+
+
+def baixar_com_reserva(destino, progresso=None, ao_tentar=None):
+    """Baixa o agente da primeira fonte que entregar um exe valido; devolve (versao, url).
+
+    Um 404 na versao anunciada (a release ainda nao existe), certificado recusado num host ou
+    download corrompido nao encerram a instalacao: passa para o proximo endereco. So falha se
+    TODAS as fontes falharem, com a mensagem do primeiro erro (o do caminho principal).
+    ao_tentar(versao, origem, reserva) avisa a tela antes de cada tentativa."""
+    vistos, primeiro_erro, reserva = set(), None, False
+    for origem, ler in _fontes():
+        try:
+            lista = ler()
+        except ErroInstalacao as e:
+            primeiro_erro = primeiro_erro or e
+            continue
+        if not lista:
+            _log(f"[VERSAO] {origem}: sem endereco do agente")
+            continue
+        for url, versao in lista:
+            if url in vistos:
+                continue
+            vistos.add(url)
+            if ao_tentar:
+                ao_tentar(versao, origem, reserva)
+            try:
+                baixar_agente(url, destino, progresso)
+            except ErroInstalacao as e:
+                _log(f"[DOWNLOAD] {origem} v{versao} {url.split('?')[0]}: {e}")
+                primeiro_erro = primeiro_erro or e
+                reserva = True
+                continue
+            if reserva:
+                _log(f"[RESERVA] agente v{versao} baixado de {origem} ({url.split('?')[0]})")
+            return versao, url
+    raise primeiro_erro or ErroInstalacao(_SEM_ENDERECO)
 
 
 def baixar_agente(url, destino, progresso=None):
@@ -774,11 +887,14 @@ class Instalador:
             # 2) download
             passo = 1
             self._passo(1, "ativo", "verificando a versão atual…")
-            url, versao = ler_versao_publicada()
-            self._passo(1, "ativo", f"baixando v{versao}…")
             tmp_dir = Path(tempfile.mkdtemp(prefix="comproutai_"))
             tmp_exe = tmp_dir / EXE_AGENTE
-            baixar_agente(url, tmp_exe, self._progresso)
+
+            def ao_tentar(v, origem, reserva):
+                if reserva:
+                    self._indeterminado()
+                self._passo(1, "ativo", f"baixando v{v} por outro caminho…" if reserva else f"baixando v{v}…")
+            versao, _url = baixar_com_reserva(tmp_exe, self._progresso, ao_tentar)
             self._indeterminado()
             self._passo(1, "ok")
 

@@ -66,6 +66,11 @@ instalação só existe depois dele.
 - Download falhou depois de "Conectar com a loja": clique em Tentar de novo (ou abra o mesmo
   arquivo outra vez). Desde a 2.1 o instalador reaproveita o código já resgatado
   (`instalacao_pendente.json` na pasta de dados) e não dá mais "código já usado".
+  Desde a 2.2 o erro só aparece se TODAS as fontes falharem: se o exe da versão anunciada no
+  version.json não baixar (ex.: release ainda não criada, 404), o instalador tenta o espelho
+  agente.delmatch.com.br e depois a release publicada mais nova do GitHub. A tela final mostra
+  a versão que entrou; o `instalador.log` traz `[RESERVA] agente vX baixado de <fonte>`, e o
+  auto-update leva a loja para a versão nova quando ela existir.
 - "O agente ainda está aberto": feche pela bandeja e clique em Tentar de novo.
 - Instalador antigo (v1, 29/08) mostrava `<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] ...
   unable to get local issuer certificate>`: Windows sem a raiz do GitHub (Let's Encrypt / ISRG
