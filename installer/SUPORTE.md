@@ -70,7 +70,9 @@ instalação só existe depois dele.
   version.json não baixar (ex.: release ainda não criada, 404), o instalador tenta o espelho
   agente.delmatch.com.br e depois a release publicada mais nova do GitHub. A tela final mostra
   a versão que entrou; o `instalador.log` traz `[RESERVA] agente vX baixado de <fonte>`, e o
-  auto-update leva a loja para a versão nova quando ela existir.
+  auto-update leva a loja para a versão nova quando ela existir. Em uma reinstalação,
+  se só houver downloads de reserva, o instalador preserva o executável e a configuração
+  existentes. Tente novamente quando o download principal voltar.
 - "O agente ainda está aberto": feche pela bandeja e clique em Tentar de novo.
 - Instalador antigo (v1, 29/08) mostrava `<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] ...
   unable to get local issuer certificate>`: Windows sem a raiz do GitHub (Let's Encrypt / ISRG

@@ -240,13 +240,6 @@ def _releases_api_url():
     return T.get("releases_api_url") or RELEASES_API_URL
 
 
-def _ssl_sem_verificacao():
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
-
-
 # Certificado em PDV com Windows desatualizado: falta no repositorio do Windows a raiz que o
 # GitHub usa hoje, e o Python acusa "CERTIFICATE_VERIFY_FAILED ... unable to get local issuer
 # certificate". O navegador baixa porque o Windows busca a raiz na hora; o OpenSSL do Python so
@@ -322,36 +315,25 @@ def _msg_rede(e, oque):
 
 
 def _http_json(url, payload, headers=None, timeout=25):
-    """POST JSON. Tenta com verificacao de certificado (_abrir); so se todos os contextos
-    recusarem, repete sem verificar, como o proprio agente faz em _post."""
+    """POST JSON com verificação do certificado em todos os contextos TLS."""
     body = json.dumps(payload).encode("utf-8")
     h = {"Content-Type": "application/json", "apikey": SUPABASE_ANON,
          "Authorization": f"Bearer {SUPABASE_ANON}", "User-Agent": f"ComprouTai-Instalador/{INSTALADOR_VERSAO}"}
     if headers:
         h.update(headers)
-    falha = "Não consegui falar com o servidor. Verifique a internet deste computador e tente de novo."
-    for verificar in (True, False):
-        req = urllib.request.Request(url, data=body, method="POST", headers=h)
-        try:
-            resp = _abrir(req, timeout) if verificar else urllib.request.urlopen(
-                req, timeout=timeout, context=_ssl_sem_verificacao())
-            with resp as r:
-                return json.loads(r.read() or b"{}"), r.status
-        except urllib.error.HTTPError as e:
+    req = urllib.request.Request(url, data=body, method="POST", headers=h)
+    try:
+        with _abrir(req, timeout) as r:
+            return json.loads(r.read() or b"{}"), r.status
+    except urllib.error.HTTPError as e:
+        with e:
             try:
                 return json.loads(e.read() or b"{}"), e.code
-            except Exception:
+            except (ValueError, UnicodeError):
                 return {"error": str(e)}, e.code
-        except (urllib.error.URLError, ssl.SSLError) as e:
-            if verificar and _erro_de_certificado(e):
-                _log(f"[HTTP] certificado nao verificavel nesta maquina; repetindo sem verificacao ({e})")
-                continue
-            _log(f"[HTTP] {url}: {e}")
-            raise ErroInstalacao(falha)
-        except Exception as e:
-            _log(f"[HTTP] {url}: {e!r}")
-            raise ErroInstalacao(falha)
-    raise ErroInstalacao(falha)
+    except Exception as e:
+        _log(f"[HTTP] {url}: {e!r}")
+        raise ErroInstalacao(_msg_rede(e, "Não consegui falar com o servidor")) from e
 
 
 def resgatar_codigo(codigo):
@@ -490,14 +472,16 @@ def _fontes():
             ("releases", lambda: _da_api(_ler_json(_releases_api_url()))))
 
 
-def baixar_com_reserva(destino, progresso=None, ao_tentar=None):
+def baixar_com_reserva(destino, progresso=None, ao_tentar=None, *, instalado=None):
     """Baixa o agente da primeira fonte que entregar um exe valido; devolve (versao, url).
 
     Um 404 na versao anunciada (a release ainda nao existe), certificado recusado num host ou
     download corrompido nao encerram a instalacao: passa para o proximo endereco. So falha se
     TODAS as fontes falharem, com a mensagem do primeiro erro (o do caminho principal).
-    ao_tentar(versao, origem, reserva) avisa a tela antes de cada tentativa."""
-    vistos, primeiro_erro, reserva = set(), None, False
+    ao_tentar(versao, origem, reserva) avisa a tela antes de cada tentativa.
+    Se existe um exe instalado, só o primeiro endereço do manifesto pode substituí-lo:
+    instalações antigas não têm metadados confiáveis para comparar com as reservas."""
+    vistos, primeiro_erro = set(), None
     for origem, ler in _fontes():
         try:
             lista = ler()
@@ -507,7 +491,13 @@ def baixar_com_reserva(destino, progresso=None, ao_tentar=None):
         if not lista:
             _log(f"[VERSAO] {origem}: sem endereco do agente")
             continue
-        for url, versao in lista:
+        for indice, (url, versao) in enumerate(lista):
+            reserva = origem != "manifesto" or indice > 0
+            if reserva and instalado is not None and instalado.exists():
+                raise ErroInstalacao(
+                    "A versão atual não está disponível. Seu agente e suas configurações foram "
+                    "preservados. Tente novamente mais tarde."
+                )
             if url in vistos:
                 continue
             vistos.add(url)
@@ -518,9 +508,10 @@ def baixar_com_reserva(destino, progresso=None, ao_tentar=None):
             except ErroInstalacao as e:
                 _log(f"[DOWNLOAD] {origem} v{versao} {url.split('?')[0]}: {e}")
                 primeiro_erro = primeiro_erro or e
-                reserva = True
                 continue
             if reserva:
+                if instalado is not None and instalado.exists():
+                    raise ErroInstalacao("Outro instalador gravou o agente durante o download. Tente novamente.")
                 _log(f"[RESERVA] agente v{versao} baixado de {origem} ({url.split('?')[0]})")
             return versao, url
     raise primeiro_erro or ErroInstalacao(_SEM_ENDERECO)
@@ -887,32 +878,29 @@ class Instalador:
             # 2) download
             passo = 1
             self._passo(1, "ativo", "verificando a versão atual…")
-            tmp_dir = Path(tempfile.mkdtemp(prefix="comproutai_"))
-            tmp_exe = tmp_dir / EXE_AGENTE
+            pasta = pasta_instalacao()
+            destino = pasta / EXE_AGENTE
 
             def ao_tentar(v, origem, reserva):
                 if reserva:
                     self._indeterminado()
                 self._passo(1, "ativo", f"baixando v{v} por outro caminho…" if reserva else f"baixando v{v}…")
-            versao, _url = baixar_com_reserva(tmp_exe, self._progresso, ao_tentar)
-            self._indeterminado()
-            self._passo(1, "ok")
 
-            # 3) instalar
-            passo = 2
-            pasta = pasta_instalacao()
-            self._passo(2, "ativo", str(pasta))
-            destino = pasta / EXE_AGENTE
-            instalar_exe(tmp_exe, destino)
+            with tempfile.TemporaryDirectory(prefix="comproutai_") as tmp_dir:
+                tmp_exe = Path(tmp_dir) / EXE_AGENTE
+                versao, _url = baixar_com_reserva(tmp_exe, self._progresso, ao_tentar, instalado=destino)
+                self._indeterminado()
+                self._passo(1, "ok")
+
+                # 3) instalar
+                passo = 2
+                self._passo(2, "ativo", str(pasta))
+                instalar_exe(tmp_exe, destino)
             data_dir = pasta_dados()
             gravar_config(data_dir, cred)
             apagar_pendente()
             criar_atalhos(destino, data_dir)
             registrar_inicio_automatico(destino)
-            try:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            except Exception:
-                pass
             self._passo(2, "ok")
             _log(f"[OK] v{versao} em {destino}; config em {data_dir}; loja={self.loja!r}")
 

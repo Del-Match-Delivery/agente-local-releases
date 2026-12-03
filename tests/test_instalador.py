@@ -154,6 +154,28 @@ for nome, fabrica in I._CONTEXTOS_SSL:
     assert c.verify_mode == ssl.CERT_REQUIRED and c.check_hostname, nome
 print("6) certificado: Windows sem raiz -> truststore -> certifi; relogio/internet com mensagem certa; nunca sem verificar OK")
 
+# O POST que resgata a chave da loja também exige certificado verificado.
+tentativas_tls = []
+
+
+def cert_recusado(req, *, timeout, context):
+    tentativas_tls.append(context.verify_mode)
+    raise urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED"))
+
+
+abrir_real = urllib.request.urlopen
+urllib.request.urlopen = cert_recusado
+try:
+    try:
+        I.resgatar_codigo(ESPERADO)
+        raise AssertionError("claim com certificado recusado deveria falhar")
+    except I.ErroInstalacao as e:
+        assert "certificado de segurança" in str(e), e
+finally:
+    urllib.request.urlopen = abrir_real
+assert tentativas_tls == [ssl.CERT_REQUIRED] * 3, tentativas_tls
+print("6b) claim mantém TLS verificado mesmo quando todos os contextos recusam o certificado OK")
+
 # 7) credencial ja resgatada: 'Tentar de novo' nao queima o codigo de uso unico
 I.apagar_pendente()
 assert I.credencial_pendente(ESPERADO) is None

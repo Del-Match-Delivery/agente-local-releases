@@ -329,6 +329,24 @@ assert not (d / "Agente" / "AgenteLocal.exe").exists() and not (d / "dados" / "c
 assert (d / "dados" / "instalacao_pendente.json").exists()
 print("K) nenhuma fonte responde: tela de erro, nada gravado, codigo preservado OK")
 
+# L) reserva antiga disponível em reinstalação: preserva o exe e a configuração.
+d = cenario("L")
+Estado.usados.clear()
+Estado.latest_404 = True
+(d / "Agente").mkdir(exist_ok=True)
+exe = d / "Agente" / "AgenteLocal.exe"
+exe.write_bytes(FAKE_EXE)
+config = d / "dados" / "config.json"
+config.write_bytes(b'{"token": "velho", "restaurant_id": "loja-1"}')
+antes = config.read_bytes()
+rc = rodar({"install_dir": str(d / "Agente"), "data_dir": str(d / "dados"),
+            "nome_exe": "ComprouTai-Instalar-CT-7K3M-9Q2F.exe"})
+reservas_normais()
+assert rc == 2, f"L: saida {rc}"
+assert exe.read_bytes() == FAKE_EXE and config.read_bytes() == antes
+assert (d / "dados" / "instalacao_pendente.json").exists()
+print("L) reinstalação com reserva antiga preserva exe e configuração OK")
+
 print("\nTODOS OS CENARIOS DE PONTA A PONTA DO INSTALADOR PASSARAM")
 
 # ── capturas de tela (opcional) ───────────────────────────────────────────────
