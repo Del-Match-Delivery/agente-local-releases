@@ -17,6 +17,11 @@ name: Esteira
 #      Versao nova vai em `latest_version`/`latest_url` (lidos pelos >= 5.78) e
 #      em `url` (lido pelo instalador). Em 30/09/2026 o manifesto da v5.80 passou
 #      com `version: 5.80` e descongelou a regra — este check impede a repeticao.
+#   4. EXE PUBLICADO ANTES DO MERGE: em PR para main, todo exe que o version.json
+#      aponta (url e latest_url) tem que estar numa release PUBLICADA, com o asset,
+#      tamanho de agente e sha256 (as mesmas regras do deploy/espelhar.py). Em
+#      30/11 e 01/12/2026 a v5.88 e a v5.89 entraram na main sem release: 3 dias de
+#      instalador parado em 404 e lojas sem update. Em PR para staging so avisa.
 #
 # Prefixos aceitos seguem o uso real dos repositorios (feat/fix sao os mais usados)
 # somados aos do ComprouTai (feature/bugfix/release).
@@ -105,3 +110,19 @@ jobs:
             exit 1
           fi
           echo "manifesto ok: version congelado em 5.77"
+
+      - name: Exe do manifesto ja publicado (release antes do merge)
+        # Regra 4 do cabecalho. Em main reprova; em staging so avisa (a release pode
+        # nascer entre staging e main). Criou a release depois de abrir o PR? Re-run jobs.
+        if: github.base_ref == 'main' || github.base_ref == 'staging'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ ! -f version.json ]; then
+            echo "sem version.json nesta branch; nada a validar"
+            exit 0
+          fi
+          python3 .github/scripts/checar_manifesto_publicado.py
