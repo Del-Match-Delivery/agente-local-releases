@@ -11,6 +11,8 @@ venv_build\Scripts\python.exe tests\test_codepage.py    # acentos por impressora
 venv_build\Scripts\python.exe tests\test_ui_config.py   # tela Configuracoes REAL (abre por instantes): Acentos, Aplicar, Testar acentos, Conectar
 venv_build\Scripts\python.exe tests\test_ajustes_cupom.py  # v5.87: negrito so obs, valores de mercado, nome do produto, formato delivery, loja na comanda; AGENTE_ANTERIOR=<v5.86> compara byte a byte
 venv_build\Scripts\python.exe tests\test_comanda_nao_vira_danfe.py  # v5.88: comanda nunca vira DANFE (proc_job real, caixa + cozinha); AGENTE_ANTERIOR=<v5.87> reproduz o defeito e compara byte a byte
+venv_build\Scripts\python.exe tests\test_adicionais_comanda.py  # v5.90: adicionais da comanda em Media/Grande e negrito; AGENTE_ANTERIOR=<v5.89> compara byte a byte (comanda sem o ajuste e cupom do cliente sempre)
+venv_build\Scripts\python.exe tests\test_adicionais_e2e.py  # v5.90: ponta a ponta (config.json no boot -> proc_job com os 3 formatos de job -> bytes de cada impressora no simulador)
 venv_build\Scripts\python.exe tests\test_checar_manifesto.py --ao-vivo  # check da esteira: exe do version.json publicado antes do merge na main
 venv_build\Scripts\python.exe tests\test_instalador.py      # instalador: codigo CT, pastas, config, certificado (windows/truststore/certifi), codigo pendente, reserva do download
 venv_build\Scripts\python.exe tests\test_instalador_e2e.py  # instalador de verdade contra servidor local, cenarios A-L (abre janelas por instantes)

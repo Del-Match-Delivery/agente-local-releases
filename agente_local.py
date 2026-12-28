@@ -898,6 +898,50 @@ def _fonte_nome_produto():
     v = _fonte_valida(cfg.get("fonte_nome_produto"))
     return v if v else None
 
+# ── v5.90: adicionais da COMANDA (cozinha e bar) maiores e/ou em negrito (aba Impressao,
+# grupo Comanda). Ate a v5.89 o '+ adicional' da comanda saia SEMPRE em letra normal, qualquer
+# que fosse o tamanho escolhido: nem 'Tamanho da letra', nem 'Nome do produto', nem a fonte da
+# impressora chegavam nele — e e o que a chapa precisa ler ("+ Carne / + Queijo").
+#   fonte_adicionais ... 1 (Media: 2x mais alta, mesmas colunas) / 2 (Grande: 2x2, metade das
+#                        colunas, adicional comprido quebra na palavra com recuo)
+#   negrito_adicionais . True = '+ adicional' em negrito
+# Config ausente = comanda BYTE A BYTE igual a da v5.89 (tests/test_adicionais_comanda.py).
+def _fonte_adicionais():
+    """Escala dos adicionais na comanda (1=Media, 2=Grande) ou None = normal (como antes).
+    Extra (3x3) nao e oferecido: em 58 mm sobram 10 colunas e '+ Carne' ja quebraria."""
+    v = _fonte_valida(cfg.get("fonte_adicionais"))
+    return min(v, 2) if v else None
+
+def _negrito_adicionais():
+    """Adicionais em negrito. Com 'negrito no cupom inteiro' tudo ja sai em negrito."""
+    return bool(cfg.get("negrito_adicionais")) and not cfg.get("negrito_cupom")
+
+def _linhas_adicional_comanda(texto, w_fis):
+    """Linha(s) '  + adicional' da comanda, caminho TEXTO (fonte base normal). Ja quebradas na
+    palavra na largura LOGICA da escala dos adicionais (Grande em 58 mm = 16 colunas) e
+    embrulhadas nos marcadores — linha com marcador nao passa mais pelo _quebrar_linhas_longas
+    do fim do _fmt. Sem os ajustes: a linha crua, exatamente como ate a v5.89."""
+    sa = _fonte_adicionais(); neg = _negrito_adicionais()
+    if not sa and not neg:
+        return [texto]
+    ws = max(8, w_fis // _FONTE_WMUL[sa or 0])
+    pre = (f"[[FS{sa}]]" if sa else "") + ("[[B_ON]]" if neg else "")
+    pos = ("[[B_OFF]]" if neg else "") + ("[[FSB]]" if sa else "")
+    return [pre + l + pos for l in _quebrar_linhas_longas([texto], ws)]
+
+def _bytes_adicional_comanda(texto, w_fis, enc):
+    """Mesmo adicional para o caminho BYTES da comanda (fonte base maior que normal). Ali o
+    estado entre os itens e SEMPRE normal (ESC ! 0), entao a volta e explicita: GS ! 0 + ESC ! 0
+    (ha clone de Epson em que o ESC ! 0 sozinho nao desfaz o GS !). Sem os ajustes: os mesmos
+    bytes de antes (quebra em w, letra normal)."""
+    sa = _fonte_adicionais(); neg = _negrito_adicionais()
+    ws = max(8, w_fis // _FONTE_WMUL[sa or 0])
+    corpo = b"".join(enc(l) for l in _quebrar_linhas_longas([texto], ws))
+    if not sa and not neg:
+        return corpo
+    return ((_gs_fonte(sa) if sa else b"") + (b"\x1b\x45\x01" if neg else b"") + corpo
+            + (b"\x1b\x45\x00" if neg else b"") + (b"\x1d\x21\x00\x1b\x21\x00" if sa else b""))
+
 def _formato_delivery():
     v = str(cfg.get("formato_delivery") or "").strip().lower()
     return v if v in ("economico", "compacto") else None
@@ -2905,7 +2949,8 @@ def _fmt(content, jt, pt, imp=None):
                     if _sku_ln: ll.append(_sku_ln)
                     for a in _adicionais_do_item(item):
                         if size and a.get('nome','').strip()==size: continue  # ja saiu no cabecalho
-                        ll.append(f"  + {a.get('nome','')}{_rota_sufixo(a)}")
+                        # v5.90: tamanho/negrito dos adicionais da comanda (aba Impressao)
+                        ll += _linhas_adicional_comanda(f"  + {a.get('nome','')}{_rota_sufixo(a)}", w)
                     obs=_obs_do_item(item)
                     if obs: ll += _linhas_obs(f"  >> {obs}", w)
                     ll.append(DP)
@@ -2960,7 +3005,8 @@ def _fmt(content, jt, pt, imp=None):
                     if _sku_ln: parts.append(encq(_sku_ln))
                     for a in _adicionais_do_item(item):
                         if size and a.get('nome','').strip()==size: continue  # ja saiu no cabecalho
-                        parts.append(encq(f"  + {a.get('nome','')}{_rota_sufixo(a)}"))
+                        # v5.90: tamanho/negrito dos adicionais da comanda (aba Impressao)
+                        parts.append(_bytes_adicional_comanda(f"  + {a.get('nome','')}{_rota_sufixo(a)}", w, enc))
                     obs=_obs_do_item(item)
                     if obs: parts.append(_bytes_obs_negrito(encq(f"  >> {obs}")))
                     parts.append(enc(DP_str))
@@ -3455,7 +3501,7 @@ def poll():
     else: status_poll="Ativo - aguardando"
     _atualizar_icone()
 
-CURRENT_VERSION = "5.89"
+CURRENT_VERSION = "5.90"
 # AGLR-5: o manifesto vem do dominio proprio (espelho do version.json da main na EC2
 # PROJETOS, com os exe servidos de la). O caminho antigo do GitHub fica como RESERVA: ele
 # so funciona pelo redirect que o GitHub mantem desde a transferencia do repositorio para a
@@ -4901,7 +4947,7 @@ def abrir_config(auto=False):
     g5=_grupo_im("Itens do cupom",
         "Coluna a direita = cupom de mercado: o nome fica sozinho e embaixo vem '2 x 6,00' com o total na "
         "coluna da direita; adicional com preco entra na mesma coluna. Nome do produto: so o nome cresce, "
-        "adicionais e observacao ficam em letra normal (vale tambem na comanda).", 0, 2)
+        "no cupom e na comanda (adicionais da comanda: grupo Comanda, abaixo).", 0, 2)
     _botoes_escolha(_rotulo_linha(g5,"Valores"),["Ao lado do nome","Coluna a direita"],
                     1 if cfg.get("valores_mercado") else 0,
                     lambda i:_salva_im("valores_mercado", True if i==1 else None))
@@ -4928,7 +4974,18 @@ def abrir_config(auto=False):
     _lojac_var=tk.BooleanVar(value=bool(cfg.get("loja_na_comanda")))
     tk.Checkbutton(g7,text="Nome da loja no topo da comanda (em negrito, logo abaixo de COZINHA / BAR)",
         variable=_lojac_var,command=lambda:_salva_im("loja_na_comanda", True if _lojac_var.get() else None),
-        **_CHK).pack(anchor="w",padx=8,pady=(2,6))
+        **_CHK).pack(anchor="w",padx=8,pady=(2,2))
+    # v5.90: adicionais da comanda ('+ Carne', '+ Queijo') maiores e/ou em negrito
+    tk.Label(g7,text="Adicionais ('+ Queijo'): Media = 2x mais alta, sem perder colunas (recomendado). "
+             "Grande = 2x mais alta e larga; adicional comprido quebra em duas linhas.",
+             bg="#1e1e2e",fg="#6c7086",font=("Segoe UI",8),wraplength=720,justify="left").pack(anchor="w",padx=8)
+    _fad=_fonte_adicionais() or 0
+    _botoes_escolha(_rotulo_linha(g7,"Adicionais"),["Normal","Media","Grande"],_fad,
+                    lambda i:_salva_im("fonte_adicionais", None if i==0 else i))
+    _negad_var=tk.BooleanVar(value=bool(cfg.get("negrito_adicionais")))
+    tk.Checkbutton(g7,text="Adicionais em negrito",variable=_negad_var,
+        command=lambda:_salva_im("negrito_adicionais", True if _negad_var.get() else None),
+        **_CHK).pack(anchor="w",padx=8,pady=(0,6))
 
     # Papel, corte e vias
     g4=_grupo_im("Papel e corte",
