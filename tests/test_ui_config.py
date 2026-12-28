@@ -198,7 +198,7 @@ _bts("Grande")[1].invoke()
 assert A.cfg.get("fonte_nome_produto") == 2, A.cfg.get("fonte_nome_produto")
 assert A.cfg.get("fonte_secoes") == {"total": 1}, A.cfg.get("fonte_secoes")
 _bts("Media")[1].invoke();  assert A.cfg.get("fonte_nome_produto") == 1
-_bts("Normal")[-1].invoke(); assert "fonte_nome_produto" not in A.cfg   # ordem: tamanho, espaco, nome
+_bts("Normal")[-2].invoke(); assert "fonte_nome_produto" not in A.cfg   # ordem: tamanho, espaco, nome, adicionais
 A.cfg.pop("fonte_secoes", None)
 _bt("Economico").invoke();     assert A.cfg.get("formato_delivery") == "economico"
 _bts("Compacto")[-1].invoke(); assert A.cfg.get("formato_delivery") == "compacto"   # o 1o e o espaco
@@ -218,6 +218,22 @@ _txt_k = _dados_k if isinstance(_dados_k, str) else _dados_k.decode("cp850", "re
 assert "COZINHA" in _txt_k and "LOJA TESTE" in _txt_k and "PEDIDO #123" in _txt_k, _txt_k[:300]
 assert _txt_k.index("LOJA TESTE") < _txt_k.index("PEDIDO #123"), "nome da loja tem que vir antes do pedido"
 ck_loja.invoke(); assert "loja_na_comanda" not in A.cfg
+# v5.90: adicionais da comanda (3o grupo com Media/Grande, no grupo Comanda) e o negrito deles
+_bts("Grande")[2].invoke(); assert A.cfg.get("fonte_adicionais") == 2, A.cfg.get("fonte_adicionais")
+_bts("Media")[2].invoke();  assert A.cfg.get("fonte_adicionais") == 1
+n_imp = len(impressos)
+_bt("Imprimir comanda de teste").invoke()
+for _ in range(50):
+    if len(impressos) > n_imp: break
+    _t.sleep(0.1)
+assert len(impressos) > n_imp, "comanda de teste (adicionais Media) nao foi enviada"
+_d = impressos[-1][1]
+_d = _d if isinstance(_d, bytes) else A._substituir_marcadores_escpos(_d)
+assert b"\x1d\x21\x01  + Borda catupiry" in _d, "adicional da comanda de teste nao saiu em Media"
+_bts("Normal")[-1].invoke(); assert "fonte_adicionais" not in A.cfg
+ck_negad = next(v for k, v in chks.items() if k == "Adicionais em negrito")
+ck_negad.invoke(); assert A.cfg.get("negrito_adicionais") is True
+ck_negad.invoke(); assert "negrito_adicionais" not in A.cfg
 # a aba rola (Canvas + Scrollbar) e cabe na janela de 700 px
 assert any(x.winfo_class() == "Canvas" for x in ws), "aba Impressao sem area de rolagem"
 print("11) Itens do cupom, Cupom de delivery, Comanda e comanda de teste OK")
